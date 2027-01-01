@@ -43,6 +43,7 @@
     "examples"
   ],
   "scripts": {
+    "cli": "node dist/cli.js",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "oxlint src test scripts examples --deny-warnings && prettier --check src test scripts examples",

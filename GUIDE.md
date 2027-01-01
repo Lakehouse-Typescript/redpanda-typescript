@@ -1,5 +1,9 @@
 # Operating redpanda-typescript
 
+[Project overview](README.md) · [Quick start](README.md#try-it-locally) · [CLI](README.md#run-the-local-cli)
+
+[Choose a deployment](#choose-a-deployment) · [Three brokers](#three-brokers) · [Durability and recovery](#durability-and-recovery) · [Kafka API](#kafka-api) · [HTTP surfaces](#http-surfaces) · [Verification](#verification)
+
 ## Choose a deployment
 
 Start with `createRedpandaServer(options)` for a test fixture or `redpanda-typescript --config broker.json` for a process. A JSON config accepts the same serializable options as the embedded API. CLI flags take precedence. Run the server on a trusted network. Kafka, the Admin API, HTTP Proxy and peer transport use plaintext TCP. Use an isolated network and an authenticated, encrypted gateway when extending access.

@@ -2,7 +2,7 @@
 
 Run a Kafka-compatible streaming broker inside a Node.js process or start a cluster of independent processes. Each topic partition elects its own Raft leader. A separate controller group replicates the topic catalog, producer ID allocation and committed consumer offsets.
 
-Node.js 22.15+ · TypeScript · ESM · [Quick start](#try-it-locally) · [Install from source](#install-from-source) · [Operations guide](GUIDE.md) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · TypeScript · ESM · [Quick start](#try-it-locally) · [Install from source](#install-from-source) · [CLI](#run-the-local-cli) · [Operations guide](GUIDE.md) · [Apache 2.0](LICENSE)
 
 ## Try it locally
 
@@ -15,6 +15,17 @@ npm run demo:cluster
 The [orders example](examples/orders.mjs) commits one event, restarts the broker and resumes at the next offset. The [cluster example](examples/cluster.mjs) starts three processes, stops the partition leader immediately after a commit, and reads both events from its successor. It then restarts the original leader and waits for all replicas to catch up.
 
 ## Install from source
+
+### Run the local CLI
+
+After `npm install` and `npm run build` in the repository root, use these commands to see the options and version for `redpanda-typescript`.
+
+```sh
+npm run --silent cli -- --help
+npm run --silent cli -- --version
+```
+
+### Test the npm archive
 
 From the repository root, build the package and try it in a temporary project.
 
