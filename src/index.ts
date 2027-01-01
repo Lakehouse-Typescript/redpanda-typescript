@@ -179,9 +179,8 @@ export class RedpandaServer {
 
   async deleteTopic(name: string) {
     const c = this.cluster;
-    const previous = c.controller.topics.get(name)?.id;
-    await c.action({ kind: 'delete', name });
-    if (!(await c.until(() => c.controller.topics.get(name)?.id !== previous, 5000)))
+    const index = Number(await c.action({ kind: 'delete', name }));
+    if (!(await c.until(() => c.control.log.committed >= index, 5000)))
       throw new RedpandaError(codes.requestTimedOut, 'Local topic deletion timed out');
   }
 

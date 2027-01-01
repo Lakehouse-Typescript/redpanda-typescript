@@ -14,6 +14,7 @@ interface Member {
   address: string;
   protocols: protocol.KafkaJoinGroupRequest['protocols'];
   timeout: number;
+  rebalance: number;
   expires: number;
   assignment?: Uint8Array;
 }
@@ -25,6 +26,7 @@ interface Session {
   protocol: string;
   phase: 'PreparingRebalance' | 'CompletingRebalance' | 'Stable';
   joined: Set<string>;
+  deadline: number;
   signal: Signal;
 }
 
@@ -107,7 +109,12 @@ export class Groups {
     }
     for (const [id, p] of this.ids) if (t >= p.expires) this.ids.delete(id);
     for (const [group, g] of this.sessions) {
-      for (const m of g.members.values()) if (t >= m.expires) this.remove(group, g, m.id);
+      for (const m of g.members.values())
+        if (
+          t >= m.expires ||
+          (g.phase === 'PreparingRebalance' && t >= g.deadline && !g.joined.has(m.id))
+        )
+          this.remove(group, g, m.id);
     }
   }
 
@@ -115,6 +122,7 @@ export class Groups {
     if (g.phase !== 'PreparingRebalance') {
       g.phase = 'PreparingRebalance';
       g.joined.clear();
+      g.deadline = now() + [...g.members.values()].reduce((ms, m) => Math.max(ms, m.rebalance), 0);
       g.signal.notify();
     }
   }
@@ -177,7 +185,8 @@ export class Groups {
     if (generation !== g.generation) return codes.illegalGeneration;
     // The old generation may finish commits while partitions are being revoked.
     if (commit && g.phase === 'CompletingRebalance') return codes.rebalanceInProgress;
-    if (!g.joined.has(id) || g.phase !== 'PreparingRebalance') m.expires = now() + m.timeout;
+    if (g.phase !== 'PreparingRebalance') m.expires = now() + m.timeout;
+    else if (!g.joined.has(id)) m.expires = Math.min(g.deadline, now() + m.timeout);
     if (!commit && g.phase === 'PreparingRebalance') return codes.rebalanceInProgress;
     return 0;
   }
@@ -225,6 +234,7 @@ export class Groups {
         generation: 0,
         protocol: '',
         joined: new Set(),
+        deadline: 0,
         phase: 'PreparingRebalance',
         signal: new Signal(),
       };
@@ -242,7 +252,8 @@ export class Groups {
       address,
       protocols,
       timeout,
-      expires: now() + Math.max(timeout, req.rebalanceTimeoutMs ?? timeout),
+      rebalance: Math.max(100, Math.min(1800000, req.rebalanceTimeoutMs ?? timeout)),
+      expires: now() + timeout,
     };
     const previous = instance === null ? undefined : g.instances.get(instance);
     const oldLeader = g.members.keys().next().value;
@@ -264,9 +275,13 @@ export class Groups {
     if (!reuse) {
       this.prepare(g);
       g.joined.add(id);
+      member.expires = Infinity;
       this.complete(g);
     }
-    if (g.phase === 'PreparingRebalance') await g.signal.wait(req.rebalanceTimeoutMs ?? timeout);
+    while (g.phase === 'PreparingRebalance' && !g.signal.closed) {
+      await g.signal.wait(Math.ceil(g.deadline - now()));
+      this.expire();
+    }
     if (!this.cluster.control.ready || g.signal.closed) return error(codes.notCoordinator);
     const code = memberError(g, id, instance);
     if (code) return error(code);

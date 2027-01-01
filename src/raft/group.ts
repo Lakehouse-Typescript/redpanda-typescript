@@ -8,6 +8,7 @@ export type Rpc = { term: number } & (
   | { kind: 'append'; previous: number; previousTerm: number; entries: Entry[]; committed: number }
   | { kind: 'install'; snapshot: Snapshot }
   | { kind: 'timeoutNow' }
+  | { kind: 'contact' }
 );
 export interface Reply {
   term: number;
@@ -20,6 +21,7 @@ interface Peer {
   match: number;
   seen: number;
   busy: boolean;
+  checking?: boolean;
   round: number;
 }
 interface Waiter {
@@ -31,7 +33,7 @@ interface Waiter {
 }
 export interface RaftHost {
   id: number;
-  send(to: number, gid: string, rpc: Rpc): Promise<Reply | undefined>;
+  send(to: number, gid: string, rpc: Rpc, progress?: () => boolean): Promise<Reply | undefined>;
   changed(): void;
   fatal(e: unknown): void;
 }
@@ -167,11 +169,13 @@ export class Group {
         if (this.leaderId !== from) return reply(false);
         this.elect(false);
         return reply(true);
+      case 'contact':
       case 'install':
       case 'append': {
         if (this.role !== 'follower' || this.leaderId !== from) this.follow(r.term, from);
         this.lastContact = now();
         this.reset();
+        if (r.kind === 'contact') return reply(true);
         if (r.kind === 'install') {
           this.log.save(r.snapshot, true);
           this.host.changed();
@@ -265,8 +269,24 @@ export class Group {
   }
 
   private replicate(p: Peer) {
-    if (p.busy || this.stopped || this.role !== 'leader') return;
+    if (this.stopped || this.role !== 'leader') return;
     const term = this.term;
+    if (p.busy) {
+      // Keep elections independent of bulk transfers. Contact never advances match or read rounds.
+      if (!p.checking) {
+        p.checking = true;
+        this.host
+          .send(p.id, this.gid, { kind: 'contact', term })
+          .then((reply) => {
+            p.checking = false;
+            if (!reply || this.term !== term || this.role !== 'leader') return;
+            if (reply.term > term) this.follow(reply.term);
+            else if (reply.ok) p.seen = now();
+          })
+          .catch((e) => this.host.fatal(e));
+      }
+      return;
+    }
     const round = this.round;
     const previous = p.next - 1;
     const msg: Rpc =
@@ -283,7 +303,14 @@ export class Group {
     const through = msg.kind === 'install' ? msg.snapshot.idx : previous + msg.entries.length;
     p.busy = true;
     this.host
-      .send(p.id, this.gid, msg)
+      .send(p.id, this.gid, msg, () => {
+        if (this.stopped || this.term !== term || this.role !== 'leader') return false;
+        // A transfer can outlast the normal proposal timeout. Only acknowledged
+        // progress buys more time, never an acknowledgement of the log entry.
+        for (const waiter of this.waiters)
+          if (!waiter.round && waiter.index <= through) waiter.deadline = now() + 5000;
+        return true;
+      })
       .then((reply) => {
         p.busy = false;
         if (!reply || this.stopped || this.role !== 'leader' || this.term !== term) return;

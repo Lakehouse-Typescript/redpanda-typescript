@@ -230,3 +230,28 @@ test('topic recreation gets an independent log and controller checkpoints restor
   assert.equal((await server.fetch({ topic })).highWatermark, 0n);
   assert.equal(server.partitions()[0].raft_group_id, fresh.groups[0]);
 });
+
+test('retained bytes and timestamp maxima survive a partially trimmed checkpoint', async (t) => {
+  const dir = await folder(t);
+  const { server } = await start(t, { dataDirectory: dir });
+  await server.produce({ topic, messages, compression: 'gzip' });
+  await server.produce({
+    topic,
+    messages: [
+      { value: 'old', timestamp: 9000 },
+      { value: 'new', timestamp: 42 },
+    ],
+    compression: 'gzip',
+  });
+  await server.deleteRecords(topic, 0, 6n);
+  await server.close();
+  await server.start();
+  const {
+    state,
+    group: { log },
+  } = server.cluster.local(topic, 0);
+  assert.equal(state.retentionCut(log, -1, 0), 7n);
+  assert.equal(state.retentionCut(log, -1, 999999), 6n);
+  assert.deepEqual(await state.find(log, -3n), { offset: 6n, timestamp: 42n });
+  assert.deepEqual(await state.find(log, 100n), { offset: -1n, timestamp: -1n });
+});

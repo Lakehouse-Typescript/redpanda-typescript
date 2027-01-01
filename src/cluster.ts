@@ -165,8 +165,8 @@ export class Cluster implements RaftHost {
       }
   }
 
-  async send(to: number, gid: string, rpc: Rpc) {
-    const reply = await this.transport.call(to, { kind: 'raft', gid, rpc });
+  async send(to: number, gid: string, rpc: Rpc, progress?: () => boolean) {
+    const reply = await this.transport.call(to, { kind: 'raft', gid, rpc }, progress);
     if (!reply || !('term' in reply)) return;
     this.seen.set(to, now());
     return reply;
@@ -206,6 +206,7 @@ export class Cluster implements RaftHost {
     return this.control.run(async () => {
       const change = this.controller.decide(this.cfg, action);
       if (!('validate' in action && action.validate)) await this.control.propose(change);
+      if (change.kind === 'remove') return String(this.control.log.committed);
       if (change.kind === 'producer') return change.id;
       if (change.kind === 'topic') return change.topic.id;
       return '';

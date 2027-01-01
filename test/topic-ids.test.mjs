@@ -183,3 +183,29 @@ test('any embedded broker can read committed topic metadata from the controller'
   await nodes[leader].server.deleteTopic(name);
   await assert.rejects(follower.describeTopic(name), { code: codes.unknownTopicOrPartition });
 });
+
+test('forwarded deletion waits for the controller index when the local creation is still pending', async (t) => {
+  const members = await localMembers();
+  const nodes = await Promise.all(
+    members.map(async ({ nodeId }) =>
+      start(t, { members, nodeId, clusterId: 'lag', dataDirectory: await folder(t) }),
+    ),
+  );
+  await Promise.all(nodes.map((n) => n.server.waitForReady()));
+  const leader = nodes[0].server.health().controller_id;
+  const follower = nodes.find((n) => n.nodeId !== leader).server;
+  const group = follower.cluster.control;
+  const receive = group.receive.bind(group);
+  let lag = true;
+  t.mock.method(group, 'receive', (from, rpc) =>
+    lag && rpc.kind === 'append' ? { ok: false, term: group.term } : receive(from, rpc),
+  );
+  await nodes[leader].server.cluster.action({ kind: 'create', name, options: {} });
+  assert.equal(follower.cluster.controller.topics.has(name), false);
+  const deletion = follower.deleteTopic(name);
+  await eventually(() => !nodes[leader].server.cluster.controller.topics.has(name));
+  lag = false;
+  await deletion;
+  assert.equal(follower.cluster.controller.topics.has(name), false);
+  assert.ok(group.log.committed >= nodes[leader].server.cluster.control.log.committed);
+});

@@ -91,7 +91,14 @@ function validateConfig(values: Record<string, string>, cfg: Config) {
   }
 }
 
-function placement(cfg: Config, count: number, factor: number, start: number, assigned?: number[][]) {
+function placement(
+  cfg: Config,
+  count: number,
+  factor: number,
+  start: number,
+  assigned?: number[][],
+  rotation = 0,
+) {
   if (!Number.isInteger(count) || count <= start || count > 10000)
     fail(codes.invalidPartitions, 'Choose a larger partition count up to 10000');
   const ids = cfg.members.map((m) => m.nodeId);
@@ -109,7 +116,7 @@ function placement(cfg: Config, count: number, factor: number, start: number, as
   return (
     assigned ??
     Array.from({ length: count - start }, (_, i) =>
-      Array.from({ length: factor }, (_, j) => ids[(start + i + j) % ids.length]!),
+      Array.from({ length: factor }, (_, j) => ids[(rotation + start + i + j) % ids.length]!),
     )
   );
 }
@@ -201,7 +208,7 @@ export class Controller implements Machine {
       const count = partitions ?? assignments?.length ?? cfg.defaultPartitions;
       const factor = replicationFactor ?? assignments?.[0]?.length ?? cfg.defaultReplicationFactor;
       validateConfig(configs, cfg);
-      const replicas = placement(cfg, count, factor, 0, assignments);
+      const replicas = placement(cfg, count, factor, 0, assignments, this.nextGroup - 1);
       return {
         kind: 'topic',
         topic: {
@@ -222,6 +229,7 @@ export class Controller implements Machine {
         old.replicas[0]!.length,
         old.replicas.length,
         action.assignments,
+        old.groups[0]! - 1,
       );
       return {
         kind: 'topic',

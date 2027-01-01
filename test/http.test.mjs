@@ -122,3 +122,46 @@ test('HTTP consumers subscribe, commit, restart from a durable cursor and releas
   assert.deepEqual(await call(url + '/records?timeout=50'), []);
   await call(url, 'DELETE', undefined, json, 204);
 });
+
+test('a disconnected poll preserves unseen records and wildcard bindings advertise a usable URL', async (t) => {
+  const { server, proxyUrl } = await start(t, {
+    proxyHost: '0.0.0.0',
+    proxyPort: 0,
+    advertisedHost: '127.0.0.1',
+  });
+  assert.equal(new URL(proxyUrl).hostname, '127.0.0.1');
+  await server.produce({ topic, messages: [{ value: '1' }] });
+  const { base_uri: url } = await call(proxyUrl + '/consumers/load', 'POST', {
+    name: 'one',
+    format: 'json',
+    'auto.offset.reset': 'earliest',
+    'auto.commit.enable': 'false',
+  });
+  await call(url + '/subscription', 'POST', { topics: [topic] }, json, 204);
+  assert.equal((await call(url + '/records'))[0].value, 1);
+  const controller = new AbortController();
+  const poll = fetch(url + '/records?timeout=5000', {
+    headers: { accept: json },
+    signal: controller.signal,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await call(url + '/offsets', 'GET', undefined, json, 409);
+  controller.abort();
+  await assert.rejects(poll, { name: 'AbortError' });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  await server.produce({ topic, messages: [{ value: '2' }] });
+  for (let i = 0; i < 40; i++) {
+    const res = await fetch(url + '/records?timeout=100', { headers: { accept: json } });
+    if (res.status === 409) {
+      await res.text();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      continue;
+    }
+    assert.deepEqual(
+      (await res.json()).map((r) => r.value),
+      [2],
+    );
+    return;
+  }
+  assert.fail('abandoned poll retained the instance');
+});

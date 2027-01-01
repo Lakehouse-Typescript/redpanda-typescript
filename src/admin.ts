@@ -111,7 +111,8 @@ export class Admin {
       res
         .writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
         .end(JSON.stringify(data));
-    const url = new URL(req.url ?? '/', 'http://localhost');
+    const url = URL.parse(req.url ?? '/', 'http://localhost');
+    if (!url) return json({ message: 'Invalid request URL' }, 400);
     const path = url.pathname;
     const c = this.c;
     const brokers = c.cfg.members.map((m) => ({

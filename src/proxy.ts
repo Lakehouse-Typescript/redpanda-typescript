@@ -155,7 +155,13 @@ export class ProxyServer {
 
   async start(host: string, port: number) {
     const actual = await listen(this.server, host, port);
-    this.base = 'http://' + endpoint(host, actual);
+    let advertised = host;
+    if (host === '0.0.0.0' || host === '::') {
+      advertised = this.cluster.cfg.advertisedHost;
+      if (advertised === '0.0.0.0' || advertised === '::')
+        advertised = host === '::' ? '::1' : '127.0.0.1';
+    }
+    this.base = 'http://' + endpoint(advertised, actual);
     return this.base;
   }
 
@@ -250,18 +256,19 @@ export class ProxyServer {
     };
   }
 
-  private async poll(i: Instance, url: URL) {
+  private async poll(i: Instance, url: URL, res: ServerResponse) {
     const timeout = integer(url.searchParams.get('timeout') ?? i.timeout, 30000);
     const limit = integer(url.searchParams.get('max_bytes') ?? maxBytes, maxBytes, 1);
     const deadline = Date.now() + timeout;
     let rows: readonly KafkaConsumerRecord[];
     do {
       rows = await i.consumer.poll({ signal: this.stop.signal });
-    } while (!rows.length && Date.now() < deadline);
+    } while (!res.destroyed && !rows.length && Date.now() < deadline);
     const result = [];
     let bytes = 0;
     let consumed = 0;
     try {
+      if (res.destroyed) return [];
       for (const row of rows) {
         bytes += (row.key?.length ?? 0) + (row.value?.length ?? 0);
         if (bytes > limit && result.length) break;
@@ -332,7 +339,9 @@ export class ProxyServer {
       if (route[3] === 'records' && method === 'GET') {
         if (format(req.headers.accept, i.format, 406) !== i.format)
           throw new ProxyError(406, 'Match the consumer format');
-        return send(await this.poll(i, url), media(i.format));
+        const rows = await this.poll(i, url, res);
+        if (!res.destroyed) send(rows, media(i.format));
+        return;
       }
       if (route[3] === 'offsets' && method === 'GET') {
         const data = await body(req);

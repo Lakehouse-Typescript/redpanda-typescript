@@ -15,7 +15,7 @@ import {
   encodeListOffsetsResponse,
 } from 'kafka-platform/protocol/list-offsets';
 import type { Cluster } from '../cluster.js';
-import { errorCode, fail } from '../errors.js';
+import { errorCode, fail, leadershipLost } from '../errors.js';
 
 export async function initProducer(cluster: Cluster, v: number, body: Uint8Array) {
   const req = decodeInitProducerIdRequest(v, body);
@@ -92,11 +92,18 @@ export async function listOffsets(cluster: Cluster, v: number, body: Uint8Array)
           try {
             const { state, group } = cluster.local(t.name, partitionIndex, currentLeaderEpoch);
             await group.read();
+            const term = group.term;
+            const found = await state.find(
+              group.log,
+              timestamp,
+              () => group.ready && group.term === term,
+            );
+            if (!group.ready || group.term !== term) throw leadershipLost();
             return {
               partitionIndex,
               errorCode: 0,
               leaderEpoch: group.term,
-              ...state.find(group.log, timestamp),
+              ...found,
             };
           } catch (e) {
             return {

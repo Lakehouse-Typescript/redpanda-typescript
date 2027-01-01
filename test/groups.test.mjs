@@ -19,7 +19,7 @@ const groupId = 'workers';
 const topic = 'jobs';
 const assignment = p.encodeConsumerAssignmentV0([{ topic, partitions: [0] }]);
 
-async function fixture(t) {
+async function fixture(t, timeout = 10000) {
   const addr = await start(t);
   await addr.server.createTopic(topic);
   const join = async (groupInstanceId, memberId = '', preferences = ['range'], version = 9) => {
@@ -28,8 +28,8 @@ async function fixture(t) {
       groupInstanceId,
       memberId,
       protocolType: 'consumer',
-      sessionTimeoutMs: 10000,
-      rebalanceTimeoutMs: 10000,
+      sessionTimeoutMs: timeout,
+      rebalanceTimeoutMs: timeout,
       protocols: preferences.map((name) => ({
         name,
         metadata: p.encodeConsumerSubscriptionV0([topic]),
@@ -127,4 +127,20 @@ test('members vote among shared protocols and can finish offset commits during r
   }
   assert.equal((await commit(leader, 6n)).errorCode, 0);
   assert.equal(await committed(), 6n);
+});
+
+test('heartbeats cannot extend a rebalance past the group deadline', async (t) => {
+  const { join, sync, heartbeat } = await fixture(t, 600);
+  const a = await join('a');
+  assert.equal((await sync(a)).errorCode, 0);
+  const b = join('b');
+  for (let i = 0; i < 4; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal((await heartbeat(a)).errorCode, codes.rebalanceInProgress);
+  }
+  const next = await b;
+  assert.equal(next.errorCode, 0);
+  assert.equal(next.members.length, 1);
+  assert.equal((await sync(next)).errorCode, 0);
+  assert.equal((await heartbeat(a)).errorCode, codes.unknownMemberId);
 });

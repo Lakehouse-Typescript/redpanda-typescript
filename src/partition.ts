@@ -4,6 +4,7 @@ import {
   type KafkaDecodedRecordBatch,
 } from 'kafka-platform/protocol/record-batch';
 import * as codes from 'kafka-platform/protocol/error-codes';
+import { setImmediate as yieldLoop } from 'node:timers/promises';
 import { fail } from './errors.js';
 import type { Log, Machine } from './raft/store.js';
 import type { Group } from './raft/group.js';
@@ -14,6 +15,7 @@ interface Sequence {
   count: number;
   offset: string;
   timestamp: string;
+  received?: number;
 }
 
 interface Receipt extends Sequence {
@@ -21,13 +23,22 @@ interface Receipt extends Sequence {
 }
 
 type Command =
-  | { kind: 'append'; end: string; received: number; receipts: Receipt[] }
-  | { kind: 'trim'; start: string };
+  | {
+      kind: 'append';
+      end: string;
+      received: number;
+      bytes?: number;
+      maximum?: string;
+      maximumOffset?: string;
+      receipts: Receipt[];
+    }
+  | { kind: 'trim'; start: string; retained?: number };
 
 interface Saved {
   start: string;
   end: string;
   producers: [string, Sequence[]][];
+  clock?: number;
 }
 
 function advance(first: number, count: number) {
@@ -84,12 +95,32 @@ export class Partition implements Machine {
   end = 0n;
   private producers = new Map<string, Sequence[]>();
   private trimmed = false;
+  private retained: number | undefined;
+  private clock = 0;
+
+  // Replicated broker time keeps expiry identical on replay and on followers.
+  private expire(received: number) {
+    this.clock = Math.max(this.clock, received);
+    for (const [id, history] of this.producers) {
+      const last = history.at(-1)!;
+      if (last.received === undefined) {
+        last.received = this.clock;
+        this.producers.delete(id);
+        this.producers.set(id, history);
+        continue;
+      }
+      if (last.received > this.clock - 7 * 86400000) break;
+      this.producers.delete(id);
+    }
+  }
 
   restore(snapshot: string | null) {
     const saved: Saved = snapshot ? JSON.parse(snapshot) : { start: '0', end: '0', producers: [] };
     this.start = BigInt(saved.start);
     this.end = BigInt(saved.end);
     this.producers = new Map(saved.producers);
+    this.clock = saved.clock ?? 0;
+    this.retained = 0;
     this.trimmed = false;
   }
 
@@ -98,10 +129,17 @@ export class Partition implements Machine {
     if (c.kind === 'trim') {
       if (BigInt(c.start) > this.start) this.start = BigInt(c.start);
       this.trimmed = true;
+      this.retained = c.retained;
     } else {
       this.end = BigInt(c.end);
-      for (const item of c.receipts)
-        this.producers.set(item.producer, remember(this.producers.get(item.producer) ?? [], item));
+      this.expire(c.received);
+      this.retained =
+        this.retained === undefined || c.bytes === undefined ? undefined : this.retained + c.bytes;
+      for (const item of c.receipts) {
+        const history = this.producers.get(item.producer) ?? [];
+        this.producers.delete(item.producer);
+        this.producers.set(item.producer, remember(history, { ...item, received: this.clock }));
+      }
     }
   }
 
@@ -122,6 +160,7 @@ export class Partition implements Machine {
       start: String(prefix.end),
       end: String(prefix.end),
       producers: [...prefix.producers],
+      clock: prefix.clock,
     };
     return { idx, state: JSON.stringify(saved) };
   }
@@ -134,6 +173,8 @@ export class Partition implements Machine {
       let end = this.end;
       let pos = 0;
       let payloadBytes = 0;
+      let maximum = -1n;
+      let maximumOffset = -1n;
       let duplicate: bigint | undefined;
       const tentative = new Map<string, Sequence[]>();
       const receipts: Receipt[] = [];
@@ -153,6 +194,10 @@ export class Partition implements Machine {
           const r = parsed.records[i];
           if (r?.offset !== b.baseOffset + BigInt(i))
             fail(codes.invalidRecord, 'Noncontiguous record offsets');
+          if (r.timestamp > maximum) {
+            maximum = r.timestamp;
+            maximumOffset = end + BigInt(i);
+          }
           payloadBytes += (r.key?.length ?? 0) + (r.value?.length ?? 0) + 1;
           for (const h of r.headers)
             payloadBytes += Buffer.byteLength(h.key) + (h.value?.length ?? 0) + 1;
@@ -193,7 +238,15 @@ export class Partition implements Machine {
         return duplicate;
       }
       const base = this.end;
-      const cmd: Command = { kind: 'append', end: String(end), received: Date.now(), receipts };
+      const cmd: Command = {
+        kind: 'append',
+        end: String(end),
+        received: Date.now(),
+        bytes: data.length,
+        maximum: String(maximum),
+        maximumOffset: String(maximumOffset),
+        receipts,
+      };
       await group.propose(cmd, data, cmd.end);
       return base;
     });
@@ -203,7 +256,18 @@ export class Partition implements Machine {
     return group.run(async () => {
       const start = offset === -1n ? this.end : offset;
       if (start < 0n || start > this.end) fail(codes.offsetOutOfRange, 'Offset is outside the log');
-      if (start > this.start) await group.propose({ kind: 'trim', start: String(start) });
+      if (start > this.start) {
+        const log = group.log;
+        const removed = Number(
+          log.store
+            .sql(
+              'SELECT sum(length(data)) AS n FROM entries WHERE gid=? AND idx<=? AND high>? AND high<=?',
+            )
+            .get(log.gid, log.committed, this.start, start)!.n,
+        );
+        const retained = this.retained === undefined ? undefined : this.retained - removed;
+        await group.propose({ kind: 'trim', start: String(start), retained });
+      }
       return this.start;
     });
   }
@@ -214,11 +278,12 @@ export class Partition implements Machine {
     let size =
       bytes < 0
         ? 0
-        : Number(
+        : (this.retained ??= Number(
             log.store
               .sql('SELECT sum(length(data)) AS n FROM entries WHERE gid=? AND idx<=? AND high>?')
               .get(log.gid, log.committed, this.start)!.n,
-          );
+          ));
+    if (ms < 0 && size <= bytes) return this.start;
     let cut = this.start;
     for (const row of log.store
       .sql(
@@ -288,16 +353,51 @@ export class Partition implements Machine {
     return { leaderEpoch: Number(row.term), endOffset: BigInt(String(row.high)) };
   }
 
-  find(log: Log, time: bigint) {
+  async find(log: Log, time: bigint, current = () => true) {
     if (time === -1n) return { offset: this.end, timestamp: -1n };
     if (time === -2n) return { offset: this.start, timestamp: -1n };
     if (time < -3n) fail(codes.invalidRequest, 'Unsupported timestamp');
     let best = { offset: -1n, timestamp: -1n };
-    for (const batch of this.scan(log, this.start)) {
-      for (const { offset, timestamp } of decode(batch).records) {
-        if (time === -3n) {
-          if (timestamp > best.timestamp) best = { offset, timestamp };
-        } else if (timestamp >= time) return { offset, timestamp };
+    const start = this.start,
+      through = log.committed;
+    let after = log.base;
+    let deadline = performance.now() + 8;
+    // Page metadata separately so skipped record sets never load their blobs.
+    for (;;) {
+      const rows = log.store
+        .sql(
+          'SELECT idx,command FROM entries WHERE gid=? AND idx>? AND idx<=? AND high>? ORDER BY idx LIMIT 128',
+        )
+        .all(log.gid, after, through, start);
+      if (!rows.length) break;
+      for (const row of rows) {
+        after = Number(row.idx);
+        const { maximum, maximumOffset } = JSON.parse(String(row.command));
+        if (time === -3n && maximumOffset !== undefined && BigInt(maximumOffset) >= start) {
+          if (BigInt(maximum) > best.timestamp)
+            best = { offset: BigInt(maximumOffset), timestamp: BigInt(maximum) };
+        } else if (
+          maximum === undefined ||
+          (time === -3n ? BigInt(maximum) > best.timestamp : BigInt(maximum) >= time)
+        ) {
+          const data = log.store
+            .sql('SELECT data FROM entries WHERE gid=? AND idx=?')
+            .get(log.gid, after)!.data as Uint8Array;
+          for (const batch of batches(data)) {
+            for (const { offset, timestamp } of decode(batch).records) {
+              if (offset < start) continue;
+              if (time === -3n) {
+                if (timestamp > best.timestamp) best = { offset, timestamp };
+              } else if (timestamp >= time) return { offset, timestamp };
+            }
+          }
+        }
+        if (performance.now() >= deadline) {
+          await yieldLoop();
+          if (!current() || this.start !== start || log.committed < through)
+            fail(codes.requestTimedOut, 'Log changed during timestamp lookup');
+          deadline = performance.now() + 8;
+        }
       }
     }
     return best;
