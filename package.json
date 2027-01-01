@@ -1,0 +1,74 @@
+{
+  "name": "redpanda-typescript",
+  "version": "0.1.0",
+  "description": "Run a Kafka-compatible streaming broker in Node.js with per-partition Raft replication and durable consumer offsets.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/redpanda-typescript.git"
+  },
+  "homepage": "https://github.com/Lakehouse-Typescript/redpanda-typescript#readme",
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/redpanda-typescript/issues"
+  },
+  "license": "Apache-2.0",
+  "keywords": [
+    "redpanda",
+    "kafka",
+    "broker",
+    "raft",
+    "streaming",
+    "typescript"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "redpanda-typescript": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "GUIDE.md",
+    "LICENSE",
+    "examples"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "oxlint src test scripts examples --deny-warnings && prettier --check src test scripts examples",
+    "format": "prettier --write src test scripts examples package.json tsconfig.json",
+    "test": "npm run build && node --test --test-timeout=45000 test/*.test.mjs",
+    "start": "npm run build && node dist/cli.js",
+    "demo": "npm run build && node examples/orders.mjs",
+    "demo:cluster": "npm run build && node examples/cluster.mjs",
+    "test:package": "node scripts/package.mjs",
+    "prepack": "npm run build",
+    "test:java": "npm run build && node scripts/interop.mjs java",
+    "test:python": "npm run build && node scripts/interop.mjs python",
+    "demo:checkpoints": "npm run build && node examples/checkpoints.mjs",
+    "test:rpk": "npm run build && node scripts/rpk.mjs",
+    "test:stress": "npm run build && node scripts/stress.mjs",
+    "coverage": "npm run build && node --test --test-timeout=45000 --experimental-test-coverage --test-coverage-include=\"dist/**/*.js\" test/*.test.mjs",
+    "test:failover": "npm run build && node scripts/failover.mjs"
+  },
+  "dependencies": {
+    "kafka-platform": ">=0.6"
+  },
+  "devDependencies": {
+    "@types/node": ">=22.15",
+    "kafkajs": ">=2.2",
+    "oxlint": ">=1.95",
+    "prettier": ">=3",
+    "typescript": ">=5.9"
+  }
+}
