@@ -1,4 +1,4 @@
-# Redpanda TypeScript
+# Redpanda TypeScript - Kafka-compatible broker with Raft replication
 
 Run a Kafka-compatible streaming broker inside a Node.js process or start a cluster of independent processes. Each topic partition elects its own Raft leader. A separate controller group replicates the topic catalog, producer ID allocation and committed consumer offsets.
 
