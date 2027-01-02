@@ -170,4 +170,4 @@ Run the fast suite using `npm test`. It includes three-process elections, abrupt
 | `npm run test:rpk` | Set `RPK` to an [rpk executable](https://docs.redpanda.com/cloud-data-platform/manage/rpk/rpk-install/) or use the one on PATH. Checks health, topic lifecycle and record delivery. |
 | `npm run test:java` | Use JDK 17+ and set `KAFKA_CLASSPATH` to the Kafka client and SLF4J jars. Exercises the Java admin, idempotent producer and a static consumer restart. |
 | `npm run test:python` | Set `PYTHON` to a Python interpreter with `confluent-kafka` installed. Exercises Snappy with the librdkafka producer and consumer. |
-| `npm run demo:checkpoints` | Install `lakecheckpoints` locally or build the sibling `lakecheckpoints-typescript` project. A file archive and SQLite warehouse recover after a lost commit response. |
+| `npm run demo:checkpoints` | Install `lakeflow` locally or build the sibling `lakeflow-typescript` project. A file archive and SQLite warehouse recover after a lost commit response. |

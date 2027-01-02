@@ -5,10 +5,10 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createRedpandaServer } from 'redpanda-typescript';
 
-// Use a local Lakecheckpoints build or the package installed with this example.
-const local = new URL('../../lakecheckpoints-typescript/dist/', import.meta.url);
-const checkpoints = await import('lakecheckpoints').catch(() => import(new URL('index.js', local)));
-const { SqliteStore } = await import('lakecheckpoints/sqlite').catch(
+// Use a local LakeFlow build or the package installed with this example.
+const local = new URL('../../lakeflow-typescript/dist/checkpoints/', import.meta.url);
+const checkpoints = await import('lakeflow/checkpoints').catch(() => import(new URL('index.js', local)));
+const { SqliteStore } = await import('lakeflow/checkpoints/sqlite').catch(
   () => import(new URL('sqlite.js', local)),
 );
 const { kafkaRanges, openWriter, publishFile, publishSqlite, fingerprint } = checkpoints;
